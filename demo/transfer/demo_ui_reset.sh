@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/demo_lib.sh"
-TEMPORAL_TASK_QUEUE="transfer-demo-reset-$$"
+TEMPORAL_TASK_QUEUE="queue:transfer-demo-reset-$$"
 
 require_demo_tools
 
@@ -24,7 +24,7 @@ echo "Verify withdrawal completed and deposit retries are exhausted."
 echo
 stop_demo_worker
 echo "Worker stopped so it can reload the edited Activity code."
-read -r -p "Comment out the DEMO_FAULT_START zero-amount guard in activities.py, save, then press Enter... "
+read -r -p "In activities.py, comment out the BUGGY line and uncomment the OK line, save, then press Enter... "
 start_demo_worker
 echo "The restarted Worker has loaded the fix. The UI Reset can now resume deposit successfully."
 echo "In the Workflow UI, choose Reset and select Event ID 10 (WorkflowTaskCompleted), after withdrawal and before deposit. Add a reason and confirm."

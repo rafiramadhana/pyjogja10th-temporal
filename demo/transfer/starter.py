@@ -12,12 +12,6 @@ from workflows import TransferInput, WfTransfer
 async def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
-        "--pause-seconds",
-        type=int,
-        default=0,
-        help="Wait between withdrawal and deposit for the Worker recovery demo",
-    )
-    parser.add_argument(
         "--failure-marker",
         help="Temporary file controlling simulated retryable deposit failures",
     )
@@ -27,23 +21,22 @@ async def main() -> int:
         help="Dummy transaction amount, kept as a decimal string",
     )
     args = parser.parse_args()
-    if args.pause_seconds < 0:
-        parser.error("--pause-seconds must be zero or greater")
-
     request_id = str(ulid.new())
     workflow_id = f"Transfer-{request_id}"
-    client = await Client.connect(os.environ.get("TEMPORAL_ADDRESS", "localhost:7233"))
+    client = await Client.connect(
+        os.environ.get("TEMPORAL_ADDRESS", "localhost:7233"),
+        identity="client:rafi@pyjogja10th",
+    )
     handle = await client.start_workflow(
         WfTransfer.run,
         TransferInput(
             request_id=request_id,
             amount=args.amount,
             currency="IDR",
-            pause_seconds=args.pause_seconds,
             failure_marker=args.failure_marker,
         ),
         id=workflow_id,
-        task_queue=os.environ.get("TEMPORAL_TASK_QUEUE", "transfer-task-queue"),
+        task_queue=os.environ.get("TEMPORAL_TASK_QUEUE", "queue:transfer-task-queue"),
         task_timeout=timedelta(seconds=10),
         run_timeout=None,
         execution_timeout=timedelta(hours=1),

@@ -4,7 +4,7 @@ DEMO_TRANSFER_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 DEMO_DIR="$(cd -- "$DEMO_TRANSFER_DIR/.." && pwd)"
 DEMO_PYTHON="${DEMO_PYTHON:-$DEMO_DIR/env/bin/python}"
 TEMPORAL_ADDRESS="${TEMPORAL_ADDRESS:-localhost:7233}"
-TEMPORAL_TASK_QUEUE="${TEMPORAL_TASK_QUEUE:-transfer-task-queue}"
+TEMPORAL_TASK_QUEUE="${TEMPORAL_TASK_QUEUE:-queue:transfer-task-queue}"
 DEMO_TEMP_DIR="$(mktemp -d)"
 WORKER_PID=""
 STARTER_PID=""
@@ -91,22 +91,6 @@ stop_demo_worker() {
         wait "$WORKER_PID" 2>/dev/null || true
     fi
     WORKER_PID=""
-}
-
-wait_for_history_event() {
-    local event="$1"
-    local attempts="${2:-100}"
-
-    for ((index = 0; index < attempts; index++)); do
-        if temporal workflow show --workflow-id "$WORKFLOW_ID" 2>/dev/null | grep -Fq -- "$event"; then
-            return 0
-        fi
-        sleep 0.2
-    done
-
-    echo "Timed out waiting for Event History event '$event'." >&2
-    temporal workflow show --workflow-id "$WORKFLOW_ID" >&2 || true
-    return 1
 }
 
 latest_run_id() {

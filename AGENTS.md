@@ -15,7 +15,7 @@
 - Use Mermaid's `autonumber` directive in sequence diagrams in `deck.md`.
 - Do not use semicolons (`;`) in Mermaid diagrams because they can break rendering.
 - Keep the transfer example aligned across `deck.md` and `demo/transfer/`: `act_withdraw` runs before `act_deposit`, and recovery behavior matches the executable demo.
-- Structure Section 2 from Temporal concepts to Quickstart code to durable Workflow recovery with Replay. Use `demo/quickstart/` naming and keep the transfer implementation for Section 3.
+- Structure the talk around the failure problem, durable execution, Temporal, and two live demos: automatic Activity retry and Fix and Reset. Use the transfer example throughout the talk and keep Quickstart as a standalone example.
 - Keep retry and timeout values aligned across `deck.md`, demo READMEs, `demo/retry-and-timeout.md`, and the transfer demo code.
 - Document every `.sh` file in the README nearest to it, including its purpose, how to run it, expected behavior, and cleanup.
 

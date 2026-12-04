@@ -1,10 +1,10 @@
 # PyJogja 10th: Durable Execution with Temporal
 
-[Google Slides](https://docs.google.com/presentation/d/1Fy9t_RGluFqHhAerZJHrRPW4GBOuvcoe3m5b52Tw0uo/edit?usp=sharing)
+[Google Slides](https://docs.google.com/presentation/d/1bdfc-w2NiYPqEk758gMIWxkjdT5qJhfSSkKpJoEuMMM/edit?usp=sharing)
 
 ## Background
 
-This talk introduces Temporal to Python developers through a withdrawal and deposit example. It starts with the recovery problems that arise when a process fails between steps, then demonstrates how Temporal records progress and supports recovery.
+This talk introduces durable execution and Temporal to Python developers through a withdrawal and deposit example. It starts with the recovery code a two-step transfer needs, explains how recorded progress survives a crash, then shows automatic Activity retry and a live code fix followed by Workflow Reset in Temporal UI.
 
 - Workflows coordinate durable processes, while Activities perform external work.
 - Event History and Replay let a Workflow recover after a Worker crash.
@@ -21,7 +21,7 @@ pyjogja10th-temporal/
 ├── demo/
 │   ├── README.md            # Demo setup and run instructions
 │   ├── quickstart/          # Python SDK Hello World example
-│   ├── transfer/            # Withdrawal/deposit recovery demos
+│   ├── transfer/            # Transfer code and live retry and Reset demos
 │   ├── start_server.sh      # Start the local Temporal Service
 │   ├── requirements.txt     # Shared Python dependencies
 │   ├── retry-and-timeout.md # Python and Go configuration reference

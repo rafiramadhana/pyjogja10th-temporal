@@ -1,6 +1,6 @@
 # Temporal Python Demos
 
-This folder contains the Python SDK Quickstart and the withdrawal/deposit demo used in the talk. Both use the shared Python environment and local Temporal development service.
+This folder contains a standalone Python SDK Quickstart and the withdrawal/deposit example used in the talk. Both use the shared Python environment and local Temporal development service.
 
 ## Files
 
@@ -8,7 +8,7 @@ This folder contains the Python SDK Quickstart and the withdrawal/deposit demo u
 demo/
 ├── start_server.sh       # Start or check the local Temporal Service and UI
 ├── quickstart/           # Python SDK Quickstart example
-├── transfer/             # Talk demo and three recovery scripts
+├── transfer/             # Live retry and Reset demos
 ├── retry-and-timeout.md   # Python and Go retry/timeout reference
 ├── requirements.txt       # Shared Python dependencies
 ├── temporal.db            # Persistent local Temporal state

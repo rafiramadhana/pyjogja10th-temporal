@@ -72,13 +72,10 @@ async def act_withdraw(request: WithdrawalInput) -> WithdrawalResult:
 
 @activity.defn
 async def act_deposit(request: DepositInput) -> DepositResult:
-    # DEMO_FAULT_START: comment out this guard to repair the Reset scenario.
+    # Reset demo: swap which line is active, then restart the Worker.
     if request.amount == "0.00":
-        raise ApplicationError(
-            "Simulated zero-amount deposit failure",
-            type="SimulatedDepositFailure",
-            non_retryable=False,
-        )
+        # raise ApplicationError("Simulated zero-amount deposit failure", type="SimulatedDepositFailure")  # BUGGY
+        pass  # OK: continue to the normal deposit path
 
     if _should_simulate_failure(request.failure_marker):
         print("Simulated retryable deposit failure", flush=True)

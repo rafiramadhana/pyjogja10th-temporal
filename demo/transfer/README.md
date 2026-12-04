@@ -12,7 +12,6 @@ transfer/
 ├── starter.py                    # Starts a uniquely identified Workflow
 ├── test_activities.py            # Checks success and simulated failures
 ├── demo_lib.sh                   # Shared script helpers and cleanup
-├── demo_worker_crash.sh          # Stops and restarts a Worker between Activities
 ├── demo_activity_retry.sh        # Fails deposit twice, then succeeds
 ├── demo_ui_reset.sh              # Fails on 0.00, reloads fixed code, then resets
 └── README.md                     # Runbook for the demo and scripts
@@ -41,46 +40,49 @@ In another terminal, start a Workflow:
 
 The starter prints its Workflow ID before waiting for the result. In Temporal UI, inspect the Workflow and Run IDs, the completed withdrawal followed by deposit, and the object inputs and results. The Worker prints a new random identity each time it starts.
 
+### Names in Event History
+
+| Name | Example | Where to find it |
+|---|---|---|
+| Client identity | `client:rafi@pyjogja10th` | `identity` on Workflow Execution Started identifies the starter. |
+| Worker identity | `worker:brave-penguin-159` | `identity` on Workflow Task Started or Activity Task Started identifies the Worker that picked up the task. |
+| Task Queue | `queue:transfer-task-queue` or `queue:transfer-demo-retry-5149` | `taskQueue.name` on Workflow Execution Started shows the queue the starter and Worker share. Each script uses its scenario and process ID in the queue name. |
+
 ## Talk scenario scripts
 
 Run each script from the project root. Each script starts its own Worker and Workflow, stores its marker and logs in a temporary directory, and removes the temporary files and any Worker it started when it exits. Start the Temporal Service once before running the scenarios.
 
 | Script | Purpose | Command | Approximate talk time |
 |---|---|---|---:|
-| `demo_worker_crash.sh` | Stop the Worker after withdrawal and restart it after the pause. | `./demo/transfer/demo_worker_crash.sh` | 4 minutes |
-| `demo_activity_retry.sh` | Fail deposit twice, then show success on the third attempt. | `./demo/transfer/demo_activity_retry.sh` | 3 minutes |
-| `demo_ui_reset.sh` | Exhaust retries on `0.00`, comment out the guard, restart the Worker, then Reset in Temporal UI. | `./demo/transfer/demo_ui_reset.sh` | 6 minutes |
-| `demo_lib.sh` | Shared helper sourced by the three scripts; manages processes, logs, and temporary cleanup. | Do not run directly. | Included above |
-
-### Worker crash and recovery
-
-1. Run `./demo/transfer/demo_worker_crash.sh` and show the printed Workflow ID.
-2. The script waits until withdrawal completes, stops its Worker, waits through the 8-second Workflow timer, and starts another Worker.
-3. Show that the Workflow completes in the same Run and that the withdrawal Activity did not execute again during replay.
-
-Expected duration is about 4 minutes including explanation. The script itself usually takes around 20 seconds.
+| `demo_activity_retry.sh` | Fail deposit twice, then show success on the third attempt. | `./demo/transfer/demo_activity_retry.sh` | 2 minutes |
+| `demo_ui_reset.sh` | Exhaust retries on `0.00`, swap the marked code lines, restart the Worker, then Reset in Temporal UI. | `./demo/transfer/demo_ui_reset.sh` | 4 minutes |
+| `demo_lib.sh` | Shared helper sourced by both scripts. It manages processes, logs, and temporary cleanup. | Sourced by the scenario scripts. | Included above |
 
 ### Automatic Activity retry
 
 1. Run `./demo/transfer/demo_activity_retry.sh` and locate the new Workflow in Temporal UI.
-2. Point out two failed deposit attempts followed by a successful third attempt.
-3. Show the final deposit result and the Workflow's completed status.
+2. Point out the two simulated deposit failures in the script output.
+3. Show the deposit's final attempt number, result, and the Workflow's completed status in Temporal UI.
 
-Expected duration is about 3 minutes including explanation. The script itself usually takes several seconds.
+Allow 2 minutes including explanation. The script itself usually takes several seconds.
 
 ### Exhausted retries and manual UI Reset
 
 1. Run `./demo/transfer/demo_ui_reset.sh`. It starts the Workflow with amount `"0.00"`; the marked guard makes deposit fail on all three attempts.
 2. Find the printed Workflow ID in Temporal UI. Show the completed withdrawal and the exhausted deposit failure.
-3. The script stops its Worker. At the terminal prompt, comment out the marked `if request.amount == "0.00":` guard and its `raise ApplicationError` block in `activities.py`, then save the file.
+3. The script stops its Worker. In `activities.py`, comment out the `BUGGY` line and uncomment the `OK` line within the `"0.00"` guard. Save the file.
 4. Press Enter. The script restarts the Worker so it loads the fix.
 5. In the Workflow details page, choose **Reset**. For this demo, select Event ID `10` (`WorkflowTaskCompleted`), after withdrawal completed and before deposit ran. Confirm the event and surrounding history, add a reason such as `Fix zero-amount deposit handling`, then submit Reset.
 6. Press Enter in the terminal. The script waits for the reset Run to complete and prints its result.
 7. Show that the Workflow ID is the same, the Run ID changed, withdrawal progress was preserved, and deposit completed in the new Run.
 
-The fault is the `if request.amount == "0.00":` guard block marked `DEMO_FAULT_START` in `activities.py`. Comment out the `if` and its `raise ApplicationError` block, then restart the Worker. Reset copies history up to the selected point into a new Run; Event ID `10` is the Workflow Task completion at the withdrawal-to-deposit transition. Inspect the event label and surrounding history before confirming so the new Run preserves the completed withdrawal and schedules deposit again.
+Allow 4 minutes including the edit and UI walkthrough. Restore the `BUGGY` line and comment out the `OK` line before another rehearsal or live demo. Press Ctrl+C to exit the script and clean up its Worker and temporary files if you switch to the fallback.
 
-Expected duration is about 6 minutes including the code edit, Worker restart, UI navigation, and explanation. Restore the zero-amount guard before rehearsing this scenario again. The script remains running during the manual steps; press Ctrl+C to abort.
+### Prepare the Reset fallback
+
+1. Complete one Reset rehearsal on the persistent local server started with `./demo/start_server.sh`.
+2. Open the completed Reset Run in the UI and bookmark its URL. Record the failed Run ID so you can show that it changed, then restore the buggy code for the live demo.
+3. If live Reset stalls, open the bookmarked Run and show the new Run ID, the completed withdrawal already in its history, and the completed deposit.
 
 ## Run activity checks
 

@@ -4,15 +4,14 @@ from datetime import timedelta
 from temporalio import workflow
 from temporalio.common import RetryPolicy
 
-with workflow.unsafe.imports_passed_through():
-    from activities import (
-        DepositInput,
-        DepositResult,
-        WithdrawalInput,
-        WithdrawalResult,
-        act_deposit,
-        act_withdraw,
-    )
+from activities import (
+    DepositInput,
+    DepositResult,
+    WithdrawalInput,
+    WithdrawalResult,
+    act_deposit,
+    act_withdraw,
+)
 
 
 @dataclass
@@ -20,7 +19,6 @@ class TransferInput:
     request_id: str
     amount: str = "10000.00"
     currency: str = "IDR"
-    pause_seconds: int = 0
     failure_marker: str | None = None
 
 
@@ -47,9 +45,6 @@ class WfTransfer:
             start_to_close_timeout=timedelta(seconds=30),
             retry_policy=RetryPolicy(maximum_attempts=3),
         )
-
-        if transfer.pause_seconds > 0:
-            await workflow.sleep(transfer.pause_seconds)
 
         deposit: DepositResult = await workflow.execute_activity(
             act_deposit,

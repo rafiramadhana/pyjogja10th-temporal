@@ -2,7 +2,9 @@
 
 ## 1.1: A withdrawal can succeed before a deposit
 
-A simple transaction has two steps: withdraw, then deposit. These function calls strip away Temporal and object models to show the business sequence. If the Worker stops after withdrawal, the process must remember that the first step succeeded before it can safely continue.
+Withdrawal succeeds, then deposit times out. Running the transfer from the top could withdraw the money a second time.
+
+**3 lines of code.** Counts include comments and exclude blank lines.
 
 ```python
 # The simple version assumes both calls return normally.
@@ -10,69 +12,77 @@ withdrawal_id = act_withdraw(amount="10000.00", currency="IDR")
 deposit_id = act_deposit(amount="10000.00", currency="IDR")
 ```
 
-The sequence is short, but the process can stop between the calls. After restart, ordinary Python memory does not tell the application whether withdrawal completed.
+## 1.2: Retry slow calls within a deadline
 
-## 1.2: Recovery adds retry and timeout code
+**Can we retry just the deposit?**
 
-The application can retry timeouts with a limited number of attempts, backoff, a timeout for each call, and a deadline for the whole transfer. This helps with temporary failures, but a retry can repeat an operation whose result was uncertain.
+Retry a timed-out call up to three total attempts, with backoff between attempts. Each call gets up to five seconds, and both steps share a 30-second deadline.
 
-**What if a call temporarily fails? How long should we keep retrying?**
+**34 lines of code (+31).**
 
 ```python
 from datetime import datetime, timedelta, timezone
 from time import sleep
 
 
+# Allow up to three attempts, with exponential backoff between them.
 def retry_step(action, deadline):
     for attempt in range(3):
         remaining = (deadline - datetime.now(timezone.utc)).total_seconds()
         if remaining <= 0:
             raise TimeoutError("transfer deadline exceeded")
         try:
-            # Bound each service call by five seconds and the shared deadline.
+            # Bound each call by five seconds and the time left for the transfer.
             return action(timeout=min(5, remaining))
         except TimeoutError:
             remaining = (deadline - datetime.now(timezone.utc)).total_seconds()
             if attempt == 2 or remaining <= 0:
                 raise
-            # Back off between attempts, without sleeping past the deadline.
             sleep(min(2**attempt, remaining))
 
+
+# Both steps share one 30-second deadline.
 deadline = datetime.now(timezone.utc) + timedelta(seconds=30)
+
 withdrawal_id = retry_step(
     lambda timeout: act_withdraw(
-        amount="10000.00", currency="IDR", timeout=timeout
+        amount="10000.00",
+        currency="IDR",
+        timeout=timeout,
     ),
     deadline,
 )
 deposit_id = retry_step(
     lambda timeout: act_deposit(
-        amount="10000.00", currency="IDR", timeout=timeout
+        amount="10000.00",
+        currency="IDR",
+        timeout=timeout,
     ),
     deadline,
 )
 ```
 
-Each step gets at most three attempts with exponential backoff, and the transfer shares a 30-second deadline. The application still needs to record completed steps and prevent duplicate effects after a restart.
+## 1.3: Save progress across restarts
 
-## 1.3: Track progress and prevent duplicate effects
+**What if the process restarts while we’re trying to finish the deposit?**
 
-To recover after a restart, the application must save progress and allow only the transitions `started → withdrawn → completed`. Stable idempotency keys let the external service recognize a repeated request if an operation succeeded before the application saved its result.
+Save each result and move the transfer from `started` to `withdrawn` to `completed`. After a restart, reload the original deadline and use the recorded withdrawal to continue at deposit. The storage helpers stand in for durable application storage.
 
-**What if the process restarts after withdrawal? What if withdrawal succeeded, but we never saved its result?**
+**44 lines of code (+10).**
 
 ```python
-# Repeat the retry helper to show how the code grows from 1.2.
 from datetime import datetime, timezone
 from time import sleep
 
 
+# Allow up to three attempts, with exponential backoff between them.
 def retry_step(action, deadline):
     for attempt in range(3):
         remaining = (deadline - datetime.now(timezone.utc)).total_seconds()
         if remaining <= 0:
             raise TimeoutError("transfer deadline exceeded")
         try:
+            # Bound each call by five seconds and the time left for the transfer.
             return action(timeout=min(5, remaining))
         except TimeoutError:
             remaining = (deadline - datetime.now(timezone.utc)).total_seconds()
@@ -81,8 +91,8 @@ def retry_step(action, deadline):
             sleep(min(2**attempt, remaining))
 
 
-# Storage creates status="started" and expires_at on first call, then reloads them.
-# load_transfer and save_transfer read and write durable application storage.
+# Load saved progress and the original deadline from durable storage.
+# On the first call, storage creates the started state and a 30-second deadline.
 state = load_transfer(request_id)
 deadline = state["expires_at"]
 
@@ -91,6 +101,68 @@ if state["status"] == "started":
         lambda timeout: act_withdraw(
             amount="10000.00",
             currency="IDR",
+            timeout=timeout,
+        ),
+        deadline,
+    )
+    state["withdrawal_id"] = withdrawal_id
+    state["status"] = "withdrawn"
+    save_transfer(request_id, state)  # Persist progress before moving on.
+
+if state["status"] == "withdrawn":
+    deposit_id = retry_step(
+        lambda timeout: act_deposit(
+            amount="10000.00",
+            currency="IDR",
+            timeout=timeout,
+        ),
+        deadline,
+    )
+    state["deposit_id"] = deposit_id
+    state["status"] = "completed"
+    save_transfer(request_id, state)  # Persist progress before moving on.
+```
+
+## 1.4: Protect against duplicate effects
+
+**What if the deposit went through before it timed out?**
+
+Give each step a stable idempotency key so the external service can recognize a repeated request. The same protection applies if withdrawal succeeds and the process crashes before saving its result.
+
+**48 lines of code (+4).**
+
+```python
+from datetime import datetime, timezone
+from time import sleep
+
+
+# Allow up to three attempts, with exponential backoff between them.
+def retry_step(action, deadline):
+    for attempt in range(3):
+        remaining = (deadline - datetime.now(timezone.utc)).total_seconds()
+        if remaining <= 0:
+            raise TimeoutError("transfer deadline exceeded")
+        try:
+            # Bound each call by five seconds and the time left for the transfer.
+            return action(timeout=min(5, remaining))
+        except TimeoutError:
+            remaining = (deadline - datetime.now(timezone.utc)).total_seconds()
+            if attempt == 2 or remaining <= 0:
+                raise
+            sleep(min(2**attempt, remaining))
+
+
+# Load saved progress and the original deadline from durable storage.
+# On the first call, storage creates the started state and a 30-second deadline.
+state = load_transfer(request_id)
+deadline = state["expires_at"]
+
+if state["status"] == "started":
+    withdrawal_id = retry_step(
+        lambda timeout: act_withdraw(
+            amount="10000.00",
+            currency="IDR",
+            # Use the same key on every withdraw attempt for this transfer.
             idempotency_key=f"{request_id}:withdraw",
             timeout=timeout,
         ),
@@ -98,13 +170,14 @@ if state["status"] == "started":
     )
     state["withdrawal_id"] = withdrawal_id
     state["status"] = "withdrawn"
-    save_transfer(request_id, state)
+    save_transfer(request_id, state)  # Persist progress before moving on.
 
 if state["status"] == "withdrawn":
     deposit_id = retry_step(
         lambda timeout: act_deposit(
             amount="10000.00",
             currency="IDR",
+            # Use the same key on every deposit attempt for this transfer.
             idempotency_key=f"{request_id}:deposit",
             timeout=timeout,
         ),
@@ -112,10 +185,74 @@ if state["status"] == "withdrawn":
     )
     state["deposit_id"] = deposit_id
     state["status"] = "completed"
-    save_transfer(request_id, state)
+    save_transfer(request_id, state)  # Persist progress before moving on.
 ```
 
-The storage helpers are illustrative, and each operation uses its own stable key across retries. If the application crashes after an external operation succeeds but before progress is saved, it can safely repeat that operation only if the external service honors the idempotency key.
+## 1.5: The same transfer with Temporal
+
+**Temporal takes over retries and progress tracking.** The code goes from 3 lines for the happy path to 48 with manual recovery. The Temporal excerpt shows 3 lines: two Activity calls and a comment, with inputs and options prepared separately.
+
+```python
+# Wait for withdrawal to finish before starting deposit.
+await workflow.execute_activity(act_withdraw, withdrawal_input, **activity_options)
+await workflow.execute_activity(act_deposit, deposit_input, **activity_options)
+```
+
+Temporal also applies the configured per-attempt timeout. The Activities still need to protect external effects against duplicate requests.
+
+**How does this transfer pick up where it left off after a crash?**
+
+## 2.1: What makes execution durable?
+
+Durable execution lets work continue after the process running it crashes.
+
+- **Record progress** by saving each completed step and its result outside the running process.
+- **Recover state** by reading the transfer record to see what’s already complete.
+- **Resume work** from the next pending step.
+
+| Participant | Role |
+|---|---|
+| Application system | Starts the transfer, polls for pending work, and runs the transfer steps. |
+| Durable execution system | Coordinates the steps and determines what comes next from recorded progress. |
+| Durable execution storage | Keeps the transfer record available after the process stops. |
+
+## 2.2: How the transfer resumes
+
+The diagram groups the code that starts the transfer and the processes that carry it out under **Application system**. The withdrawal result is a checkpoint in the transfer record. When a replacement process polls, the durable execution system reads that record and sees that deposit is still pending.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant App as Application system
+    participant System as Durable execution system
+    participant Store as Durable execution storage
+    App->>System: Initiate the transfer
+    System->>Store: Create the transfer record
+    Store-->>System: Transfer record created
+    App->>System: Poll for pending work
+    System->>Store: Read the transfer record
+    Store-->>System: Withdrawal pending
+    System-->>App: Run the withdrawal step
+    App->>App: Withdraw funds
+    App->>System: Report successful withdrawal
+    System->>Store: Update the record with the withdrawal result
+    Store-->>System: Withdrawal recorded as complete
+    Note over App: An application process crashes
+    Note over App: A replacement process starts
+    App->>System: Poll for pending work
+    System->>Store: Read the transfer record
+    Store-->>System: Withdrawal complete, deposit pending
+    System-->>App: Continue at deposit
+    App->>App: Deposit funds
+```
+
+**How does Temporal do this?**
+
+## 3.1: From manual recovery to Temporal
+
+In Section 1, we wrote recovery logic around two calls. In Section 2, the saved withdrawal result showed us where to resume. Temporal records that result in Event History and uses Replay to recover the transfer’s progress.
+
+The table is a reference for following up on the manual recovery example.
 
 | Complexity | Description | How Temporal handles it |
 |---|---|---|
@@ -125,223 +262,244 @@ The storage helpers are illustrative, and each operation uses its own stable key
 | Timeout | Limit attempts and execution time. | Enforces configured timeouts. |
 | Troubleshooting | Understand what went wrong. | Shows status and Event History in Temporal UI. |
 
-The Workflow keeps the business sequence to two ordered Activity calls. Temporal records progress and applies configured retries and timeouts, while external Activities still need duplicate protection.
+## 3.2: Temporal core primitives
 
-```python
-# Inside WfTransfer.run: configure each Activity, then keep the business steps clear.
-activity_options = {
-    "start_to_close_timeout": timedelta(seconds=30),
-    "retry_policy": RetryPolicy(maximum_attempts=3),
-}
+| Primitive | Role in the transfer |
+|---|---|
+| **Workflow** | Expresses durable execution in code. It coordinates withdrawal followed by deposit. |
+| **Activity** | Performs one step, such as withdrawing or depositing funds. |
+| **Worker** | Runs the Workflow and Activity code. |
 
-withdrawal = await workflow.execute_activity(
-    act_withdraw,
-    WithdrawalInput(transfer.request_id, transfer.amount, transfer.currency),
-    **activity_options,
-)
-deposit = await workflow.execute_activity(
-    act_deposit,
-    DepositInput(transfer.request_id, transfer.amount, transfer.currency),
-    **activity_options,
-)
-```
+## 3.3: Temporal architecture
 
-The Activity code, Worker setup, and idempotency safeguards still exist, but the Workflow coordinates the transfer with two calls.
+The **Client** asks the **Temporal Service** to start the transfer Workflow. The Service schedules tasks, and the **Worker** polls a Task Queue and runs the code. As the Worker reports results, the Service records progress in Event History.
 
-## 2.1: Temporal concepts
+## 3.4: The transfer in Python
 
-| Concept | What | Why |
-|---|---|---|
-| Workflow | Code that defines and coordinates a durable process. | Temporal can preserve progress and resume it after a Worker failure. |
-| Activity | A function that performs work outside the Workflow. | External work can fail and be retried independently. |
-| Worker | An application process that runs Workflow and Activity code. | Temporal Service schedules work while Workers execute it. |
-| Event History | The recorded events and results for a Workflow Execution. | It preserves the source of truth for progress. |
-| Replay | Re-running Workflow code against its recorded Event History. | It rebuilds Workflow state and reuses completed Activity results. |
-
-Durable Workflow execution is the combined behavior: Temporal stores progress in Event History, and a Worker uses Replay to reconstruct the Workflow after a failure.
-
-## 2.2: The concepts in Quickstart code
-
-The Quickstart keeps each role small. `greet` is the Activity, `SayHelloWorkflow` calls it, the Worker registers both, and the starter launches the Workflow.
+The Workflow awaits withdrawal before scheduling deposit. Each Activity has a 30-second Start-To-Close timeout and up to three attempts, including the initial attempt.
 
 ```text
-demo/quickstart/
-├─ activities.py  # Performs the greeting
-├─ workflows.py   # Coordinates the Activity
-├─ worker.py      # Registers and runs the Workflow and Activity
-└─ starter.py     # Starts the Workflow and prints its result
+demo/transfer/
+├── activities.py
+├── workflows.py
+├── worker.py
+└── starter.py
 ```
 
+This version of `WfTransfer` shows the complete withdrawal and deposit path. `TransferInput` and `TransferResult` are defined in `workflows.py`.
+
 ```python
-# activities.py: the Activity does the greeting work.
+from datetime import timedelta
+
+from temporalio import workflow
+from temporalio.common import RetryPolicy
+
+from activities import DepositInput, DepositResult, WithdrawalInput, WithdrawalResult, act_deposit, act_withdraw
+
+
+@workflow.defn
+class WfTransfer:
+    @workflow.run
+    async def run(self, transfer: TransferInput) -> TransferResult:
+        withdrawal: WithdrawalResult = await workflow.execute_activity(
+            act_withdraw,
+            WithdrawalInput(
+                request_id=transfer.request_id,
+                amount=transfer.amount,
+                currency=transfer.currency,
+            ),
+            start_to_close_timeout=timedelta(seconds=30),
+            retry_policy=RetryPolicy(maximum_attempts=3),
+        )
+
+        deposit: DepositResult = await workflow.execute_activity(
+            act_deposit,
+            DepositInput(
+                request_id=transfer.request_id,
+                amount=transfer.amount,
+                currency=transfer.currency,
+            ),
+            start_to_close_timeout=timedelta(seconds=30),
+            retry_policy=RetryPolicy(maximum_attempts=3),
+        )
+
+        return TransferResult(
+            withdrawal_id=withdrawal.withdrawal_id,
+            deposit_id=deposit.deposit_id,
+            amount=deposit.amount,
+            currency=deposit.currency,
+            status=deposit.status,
+        )
+```
+
+In `activities.py`, `@activity.defn` marks the withdrawal and deposit functions as Activities. Their input and result types are defined in the same file, and both dummy results are visible in Temporal UI.
+
+```python
 from temporalio import activity
 
 
 @activity.defn
-async def greet(name: str) -> str:
-    return f"Hello {name}"
+async def act_withdraw(request: WithdrawalInput) -> WithdrawalResult:
+    return WithdrawalResult(
+        withdrawal_id=f"withdrawal-{request.request_id}",
+        amount=request.amount,
+        currency=request.currency,
+    )
+
+
+@activity.defn
+async def act_deposit(request: DepositInput) -> DepositResult:
+    return DepositResult(
+        deposit_id=f"deposit-{request.request_id}",
+        amount=request.amount,
+        currency=request.currency,
+        status="COMPLETED",
+    )
 ```
 
-```python
-# workflows.py: the Workflow coordinates the Activity.
-from datetime import timedelta
-from temporalio import workflow
-
-with workflow.unsafe.imports_passed_through():
-    from activities import greet
-
-
-@workflow.defn
-class SayHelloWorkflow:
-    @workflow.run
-    async def run(self, name: str) -> str:
-        # Schedule the Activity and wait for its result.
-        return await workflow.execute_activity(
-            greet,
-            name,
-            schedule_to_close_timeout=timedelta(seconds=10),
-        )
-```
+In `worker.py`, `Worker` registers the Workflow and both Activities. The excerpt uses the configured Client and Task Queue. `worker.run()` starts polling for tasks.
 
 ```python
-# worker.py: register the code that this Worker can run.
-import asyncio
-
-from temporalio import workflow
-from temporalio.client import Client
 from temporalio.worker import Worker
 
-with workflow.unsafe.imports_passed_through():
-    from activities import greet
-    from workflows import SayHelloWorkflow
+from activities import act_deposit, act_withdraw
+from workflows import WfTransfer
 
 
-async def main() -> None:
-    # Connect this Worker to the Temporal Server.
-    client = await Client.connect("localhost:7233")
-    # Register the Workflow and Activity code this Worker can execute.
-    worker = Worker(
-        client,
-        task_queue="my-task-queue",
-        workflows=[SayHelloWorkflow],
-        activities=[greet],
-    )
-    # Poll the Task Queue and run tasks as they arrive.
-    await worker.run()
-
-
-if __name__ == "__main__":
-    asyncio.run(main())
+worker = Worker(
+    client,
+    task_queue=task_queue,
+    workflows=[WfTransfer],
+    activities=[act_withdraw, act_deposit],
+)
+await worker.run()
 ```
 
-```python
-# starter.py: start the Workflow and wait for its result.
-import asyncio
-import uuid
+## 3.5: Replay: How Temporal resumes the transfer
 
-from temporalio.client import Client
-
-from workflows import SayHelloWorkflow
-
-
-async def main() -> None:
-    # Connect the starter to the Temporal Server.
-    client = await Client.connect("localhost:7233")
-    # Start the Workflow and wait until it returns a result.
-    result = await client.execute_workflow(
-        SayHelloWorkflow.run,
-        "Temporal",
-        id=f"say-hello-workflow-{uuid.uuid4()}",
-        task_queue="my-task-queue",
-    )
-    print("Workflow result:", result)
-
-
-if __name__ == "__main__":
-    asyncio.run(main())
-```
-
-The Workflow and Worker must use the same Task Queue name. The greeting is intentionally simple so the roles are easy to see before the transfer demo adds real recovery scenarios.
-
-## 2.3: Replay makes Workflows durable
-
-If a Worker stops after `greet` completes but before the Workflow finishes, Temporal still has the Activity result in Event History. Another Worker replays the Workflow code, uses the recorded greeting, and completes the Workflow without calling `greet` again.
+One execution of `WfTransfer` spans two Worker processes. Worker 1 finishes withdrawal and crashes after Temporal records the result. Worker 2 replays the Workflow code against Event History, reuses the withdrawal result, and completes the same Workflow Run.
 
 ```mermaid
 sequenceDiagram
     autonumber
-    actor User
-    participant Server as Temporal Server
-    participant Worker
-    User->>Server: Start SayHelloWorkflow("Temporal")
-    Worker->>Server: Poll for Workflow Task
-    Server-->>Worker: Workflow Task
-    Worker->>Server: Schedule greet Activity
-    Worker->>Server: Poll for Activity Task
-    Server-->>Worker: Activity Task for greet
-    Worker->>Worker: Run greet("Temporal")
-    Worker->>Server: Report "Hello Temporal"
-    Note over Server: Record Activity result in Event History
-    Note over Worker: Worker stops before Workflow completion
-    Worker->>Server: New Worker polls for Workflow Task
-    Server-->>Worker: Workflow Task with Event History
-    Note over Worker: Replay rebuilds state and reuses "Hello Temporal"
-    Note over Worker: greet does not run a second time
-    Worker->>Server: Complete SayHelloWorkflow with recorded result
-    Server-->>User: Return "Hello Temporal"
+    participant Worker1 as Temporal Worker 1
+    participant Server as Temporal Service
+    participant Worker2 as Temporal Worker 2
+    Server->>Server: Record Workflow Execution Started
+    Server->>Server: Schedule the first Workflow Task
+    Worker1->>Server: Poll the Task Queue for a Workflow Task
+    Server-->>Worker1: Start the Workflow Task
+    Worker1->>Server: Complete the Workflow Task and request act_withdraw
+    Server->>Server: Schedule the withdrawal Activity Task
+    Worker1->>Server: Poll the Task Queue for an Activity Task
+    Server-->>Worker1: Start act_withdraw
+    Worker1->>Server: Finish act_withdraw and report the result
+    Server->>Server: Record withdrawal in Event History and schedule a Workflow Task
+    Note over Worker1: Worker 1 crashes
+    Worker2->>Server: Poll the Task Queue for a Workflow Task
+    Server-->>Worker2: Start the Workflow Task with Event History
+    Worker2->>Worker2: Replay WfTransfer and reuse the withdrawal result
+    Worker2->>Server: Complete the Workflow Task and request act_deposit
+    Server->>Server: Schedule the deposit Activity Task
+    Worker2->>Server: Poll the Task Queue for an Activity Task
+    Server-->>Worker2: Start act_deposit
+    Worker2->>Server: Finish act_deposit and report the result
+    Server->>Server: Record deposit in Event History and schedule a Workflow Task
+    Worker2->>Server: Poll the Task Queue for the final Workflow Task
+    Server-->>Worker2: Start the final Workflow Task
+    Worker2->>Server: Finish WfTransfer and return the transfer result
+    Server->>Server: Record Workflow Task Completed
+    Server->>Server: Record Workflow Execution Completed
 ```
 
-Replay is not retry. Replay rebuilds Workflow state from history; an Activity retry runs the Activity again after a failed attempt. Section 3 applies durable Workflow recovery to the withdrawal and deposit process.
+| Worker action | Event History event |
+|---|---|
+| - | Workflow Execution Started |
+| - | Workflow Task Scheduled |
+| Worker 1 polls for a Workflow Task | Workflow Task Started |
+| Worker 1 starts running `WfTransfer` | - |
+| Worker 1 finishes the Workflow Task. `WfTransfer` waits for `act_withdraw`. | Workflow Task Completed → Withdrawal Activity Task Scheduled |
+| Worker 1 polls for an Activity Task | Withdrawal Activity Task Started |
+| Worker 1 finishes `act_withdraw` and reports the result | Withdrawal Activity Task Completed → Workflow Task Scheduled |
+| Worker 1 crashes after Temporal records the withdrawal result | - |
+| Worker 2 polls for a Workflow Task | Workflow Task Started |
+| Worker 2 replays `WfTransfer` and reuses the saved `act_withdraw` result | - |
+| Worker 2 finishes the Workflow Task. `WfTransfer` waits for `act_deposit`. | Workflow Task Completed → Deposit Activity Task Scheduled |
+| Worker 2 polls for an Activity Task | Deposit Activity Task Started |
+| Worker 2 finishes `act_deposit` and reports the result | Deposit Activity Task Completed → Workflow Task Scheduled |
+| Worker 2 polls for a Workflow Task | Workflow Task Started |
+| Worker 2 finishes `WfTransfer` and returns the transfer result | Workflow Task Completed |
+| - | Workflow Execution Completed |
 
-Temporal has more concepts beneath this introduction. This iceberg is a quick map for later exploration, not a section we will explain in detail.
+Finishing a **Workflow Task** ends one turn of running the Workflow code. Finishing **`WfTransfer`** ends the transfer.
 
-| Level | Concepts | Description |
-|---|---|---|
-| Upper — 3 | Workflow, Activity, Worker | The application pieces introduced in this talk. |
-| Middle — 5 | Event History, Replay, Task Queue, Retry Policy, Timeout | How Temporal records progress, dispatches work, and handles failures. |
-| Lower — 7 | Workflow Task, Activity Task, Command, Event, Timer, Signal, Workflow Run ID | Execution and history details to explore after the talk. |
+## 4.1: Automatic Activity retry
 
-Use the iceberg as a bridge from the basic concepts to the hands-on transfer demos.
+Run `./demo/transfer/demo_activity_retry.sh` and open the printed Workflow ID in Temporal UI. The script sets the failure counter to `2`, and the Workflow allows three total deposit attempts. [demo/transfer/demo_activity_retry.sh#L10](demo/transfer/demo_activity_retry.sh#L10) · [demo/transfer/workflows.py#L58](demo/transfer/workflows.py#L58)
 
-## 3.1: Crash the Worker between Activities
+The helper reads the counter from a file. Each time the counter is positive, it decrements the counter and tells the Activity to simulate a failure.
 
-Start the Temporal Service before the talk with `./demo/start_server.sh`. It uses the persistent `demo/temporal.db` file and serves the UI at `http://localhost:8233`.
+[demo/transfer/activities.py#L51](demo/transfer/activities.py#L51)
 
-```text
-demo/
-├── start_server.sh                  # Start Temporal Service and UI
-└── transfer/
-    ├── activities.py                # Dummy withdrawal and deposit Activities
-    ├── workflows.py                 # WfTransfer sequence and retry settings
-    ├── worker.py                    # Registers the Workflow and Activities
-    ├── starter.py                   # Starts a uniquely identified Workflow
-    ├── demo_lib.sh                  # Shared process and log helpers
-    ├── demo_worker_crash.sh         # Stops and restarts the Worker
-    ├── demo_activity_retry.sh       # Fails deposit twice, then succeeds
-    ├── demo_ui_reset.sh             # Exhausts retries and guides UI Reset
-    └── README.md                    # Script instructions and timing
+```python
+failures_left = int(remaining)
+if failures_left <= 0:
+    return False
+
+marker.write_text(str(failures_left - 1))
+return True
 ```
 
-Run `./demo/transfer/demo_worker_crash.sh`. The script starts a Workflow with an 8-second pause after withdrawal, stops its Worker, waits through the timer, and starts a new Worker. The same Workflow Run should complete with deposit, reusing the recorded withdrawal result.
+The deposit Activity reports a retryable error on the first two attempts. On attempt three, the counter is zero and deposit succeeds. Show the two failures in the script output and the successful third attempt in Temporal UI.
 
-## 3.2: Let an Activity retry and succeed
+[demo/transfer/activities.py#L80](demo/transfer/activities.py#L80)
 
-Run `./demo/transfer/demo_activity_retry.sh`. The script creates a temporary failure marker that causes the deposit Activity to fail twice; the third attempt succeeds because `maximum_attempts=3` includes the initial attempt.
+```python
+if _should_simulate_failure(request.failure_marker):
+    print("Simulated retryable deposit failure", flush=True)
+    raise ApplicationError(
+        "Simulated deposit service failure",
+        type="SimulatedDepositFailure",
+        non_retryable=False,
+    )
+```
 
-| Scope | Demo setting | What it means |
-|---|---|---|
-| Workflow retry | Disabled | A failed Workflow does not automatically start another Run. |
-| Workflow Task timeout | 10 seconds | Temporal reschedules a Workflow Task if its Worker does not respond in time. |
-| Workflow Execution timeout | 1 hour | The overall Workflow Execution has a one-hour deadline. |
-| Activity retry | Maximum 3 attempts | Each Activity can run once, then retry up to two times. |
-| Activity timeout | 30-second Start-To-Close | Each Activity attempt has up to 30 seconds to finish. |
+**What to highlight**
 
-Point out the three attempts in the UI and the final Activity result. The script prints the Workflow ID and clears its temporary marker and logs when it exits.
+- Point to the counter starting at `2` and show the two simulated deposit failures in the terminal.
+- Show `maximum_attempts=3`, which allows one initial attempt and two retries.
+- In Temporal UI, show deposit succeeding on attempt three and the Workflow completing.
 
-## 3.3: Fix the Activity code and Reset
+## 4.2: Fix the deposit bug and Reset
 
-Run `./demo/transfer/demo_ui_reset.sh`. It starts the Workflow with amount `"0.00"`, which triggers a marked guard in `act_deposit`. All three attempts fail, so the Workflow closes as Failed because its code does not handle the exhausted Activity failure.
+Run `./demo/transfer/demo_ui_reset.sh` and open the printed Workflow ID in Temporal UI. Deposit fails on all three attempts for amount `"0.00"`, so the Workflow closes as Failed. Show the successful withdrawal and failed deposit.
 
-The script stops its Worker and prompts you to comment out the `if request.amount == "0.00":` guard and its `raise ApplicationError` block. After you save the edit, the script restarts the Worker to load the fixed Activity code. In Temporal UI, choose Reset and select Event ID `10` (`WorkflowTaskCompleted`), after withdrawal completed and before deposit ran.
+**Before the fix**
 
-Add a reason and confirm Reset, then press Enter in the terminal. The new Run preserves the completed withdrawal and retries deposit using the updated Activity code. Show the changed Run ID and completed deposit result. Restore the guard before rehearsing this scenario again.
+[demo/transfer/activities.py#L76](demo/transfer/activities.py#L76)
+
+```python
+if request.amount == "0.00":
+    raise ApplicationError("Simulated zero-amount deposit failure", type="SimulatedDepositFailure")  # BUGGY
+    # pass  # OK: continue to the normal deposit path
+```
+
+**After the fix**
+
+[demo/transfer/activities.py#L76](demo/transfer/activities.py#L76)
+
+```python
+if request.amount == "0.00":
+    # raise ApplicationError("Simulated zero-amount deposit failure", type="SimulatedDepositFailure")  # BUGGY
+    pass  # OK: continue to the normal deposit path
+```
+
+When prompted, comment out `BUGGY` and uncomment `OK` in `activities.py`. Save and press Enter to restart the Worker with the fix.
+
+In the failed Run, choose **Reset** and select Event ID `10` (`WorkflowTaskCompleted`), after withdrawal completed and before deposit was scheduled. Confirm the Reset and press Enter in the terminal. In the UI, show the new Run ID, the preserved withdrawal result, and the completed deposit.
+
+**What to highlight**
+
+- Show that withdrawal completed and that the deposit bug exhausted all three attempts.
+- Show the `BUGGY` / `OK` line swap and restart the Worker to load the fix.
+- After Reset, compare the Run IDs and point out the preserved withdrawal result and successful deposit in the new Run.

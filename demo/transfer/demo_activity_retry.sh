@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/demo_lib.sh"
-TEMPORAL_TASK_QUEUE="transfer-demo-retry-$$"
+TEMPORAL_TASK_QUEUE="queue:transfer-demo-retry-$$"
 
 require_demo_tools
 failure_marker="$DEMO_TEMP_DIR/deposit-failures"
